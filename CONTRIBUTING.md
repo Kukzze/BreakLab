@@ -24,7 +24,24 @@ Start with one issue you can take through review. Assignments depend on issue av
 
 ## Author a lesson
 
-Copy [vanishing-cart](labs/vanishing-cart) to a new folder under `labs/`. Use a unique lowercase ID starting with a letter and containing only letters, digits and hyphens, at most 50 characters. The catalog discovers folders automatically. Keep examples original, fictional and suitable for distribution under the [MIT license](LICENSE). Get permission before including anyone's public name and GitHub profile.
+Start from any shipped lab with the view kind you need (`shop`, `receipt` or `search`). This copies [vanishing-cart](labs/vanishing-cart) to `labs/my-lab`:
+
+```sh
+npm run new-lab -- my-lab --from vanishing-cart
+```
+
+Use a unique lowercase ID starting with a letter and containing only letters, digits and hyphens, at most 50 characters. The command never changes an existing folder. The catalog discovers folders automatically.
+
+The copy has your ID, revision 1 and patches named `patch-1`, `patch-2` and so on. It passes the audit, but it still teaches the bug of the lab you copied. Before you propose it as an original lab:
+
+1. Replace every `TODO` in `manifest.json`: title, report, author and debrief. `npm test` fails while one is left.
+2. Write your own concept, difficulty, hints, causes and reasons there. Point `cause`, `target` and `example` at your bug.
+3. Put your bug in `original.js` and its repair in `reference.js`. Adjust the initial state, fields and controls in `view.json`.
+4. Replace the patch files and describe each patch in `candidates.json`.
+5. Replace the cases in `fixtures.json`, with the full state after every action and an outcome for the original and every patch.
+6. Add the lab to `tests/library-links.spec.ts`, which checks every card in the Library.
+
+Keep examples original, fictional and suitable for distribution under the [MIT license](LICENSE). Get permission before including anyone's public name and GitHub profile.
 
 ### Optional additional credits
 
