@@ -32,6 +32,8 @@ const schema = z.strictObject({
   visited: z.int().nonnegative(),
   source: z.string().refine(fitsSource),
   traces: z.strictObject(byRole(trace)),
+  // Set only while the Developer trace previews the current source.
+  draftPreview: z.literal(true).optional().catch(undefined),
   hints: z.strictObject(byRole(z.int().min(0).max(3))),
   earned: z.strictObject(byRole(z.boolean())),
   event: z.int().min(0).max(20),
@@ -79,6 +81,13 @@ function read(k: string) {
     return null;
   }
 }
+// A tab gets no storage event for its own writes.
+const writeListeners = new Set<() => void>();
+const wrote = () => writeListeners.forEach((listener) => listener());
+export function onWrite(listener: () => void) {
+  writeListeners.add(listener);
+  return () => void writeListeners.delete(listener);
+}
 export function save(progress: Progress): void {
   const k = key(progress);
   const raw = JSON.stringify(progress);
@@ -88,6 +97,7 @@ export function save(progress: Progress): void {
   } catch {
     fallback.set(k, raw);
   }
+  wrote();
 }
 export function load(lab: Lab): Progress {
   try {
@@ -165,7 +175,12 @@ export function fitsSource(source: string) {
 export function editSource(p: Progress, source: string): Progress {
   return source === p.source
     ? p
-    : { ...p, source, earned: { ...p.earned, developer: false } };
+    : {
+        ...p,
+        source,
+        draftPreview: undefined,
+        earned: { ...p.earned, developer: false },
+      };
 }
 
 // Keep unresolved edits local to this tab until the learner chooses a version.
@@ -265,6 +280,7 @@ function controller(lab: Lab, role: Role) {
     for (const k of [...fallback.keys()]) {
       if (k.startsWith(prefix)) fallback.delete(k);
     }
+    wrote();
     conflicts.delete(key(lab));
     baseline = null;
     const freshProgress = fresh(lab);

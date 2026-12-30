@@ -11,7 +11,10 @@ const DEV_SPECS = [
 
 export default defineConfig({
   testDir: "./tests",
-  use: { baseURL: PREVIEW_SERVER_URL },
+  use: {
+    baseURL: PREVIEW_SERVER_URL,
+    trace: process.env.CI ? "retain-on-failure" : "off",
+  },
   webServer: [
     {
       reuseExistingServer: !process.env.CI,
