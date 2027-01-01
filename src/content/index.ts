@@ -70,7 +70,7 @@ const schema = z.strictObject({
         z.strictObject({
           path: label,
           label,
-          format: z.enum(["quantity", "rupees", "first"]),
+          format: z.enum(["quantity", "rupees", "first", "count"]),
         }),
       )
       .min(1)
@@ -166,7 +166,7 @@ function shapes({ view: { kind, subtotals = DEFAULT_SUBTOTALS } }: Lab) {
 const formats: Record<string, Record<string, string>> = {
   shop: { "cart.notebook": "quantity", "cart.pencil": "quantity" },
   receipt: { discount: "rupees" },
-  search: { results: "first" },
+  search: { results: "first", "results.length": "count" },
 };
 export function validateState(lab: Lab, state: State) {
   shapes(lab).state.parse(state);
