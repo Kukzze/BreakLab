@@ -31,8 +31,10 @@ function read(folder: string): Record<string, string> {
 }
 
 const shipped = read("labs");
-// Not the ID from the guide. An author may already have that folder.
-const id = "no-such-lab-yet";
+// An ID that is free, whatever labs an author has added.
+const taken = readdirSync("labs");
+let id = "no-such-lab-yet";
+while (taken.includes(id)) id += "-either";
 let root: string;
 let labs: string;
 
