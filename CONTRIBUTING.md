@@ -76,7 +76,7 @@ The copy has your ID, revision 1 and patches named `patch-1`, `patch-2` and so o
 3. Put your bug in `original.js` and its repair in `reference.js`. Adjust the initial state, fields and controls in `view.json`.
 4. Replace the patch files and describe each patch in `candidates.json`.
 5. Replace the cases in `fixtures.json`, with the full state after every action and an outcome for the original and every patch.
-6. Add the lab to `tests/library-links.spec.ts`, which checks every card in the Library.
+6. Add the lab to the browser tests that know every lab: `tests/library-links.spec.ts`, `tests/debrief.spec.ts` and the number of labs in `tests/home.spec.ts`.
 
 Keep examples original, fictional and suitable for distribution under the [MIT license](LICENSE). Get permission before including anyone's public name and GitHub profile.
 
