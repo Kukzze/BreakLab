@@ -82,8 +82,19 @@ for (const lab of [
         await page.getByLabel("Next step").selectOption({ label: step });
         await button(page, "Add step").click();
       }
+      if (lab.id === coupon) {
+        await page.getByLabel("Expected value").fill("0");
+        await button(page, "Check test").click();
+        await expect(
+          page.getByText(/Original ₹0, reference ₹50. Expected value must match/),
+        ).toBeVisible();
+      }
       await page.getByLabel("Expected value").fill(lab.value);
       await passRole(page, "Check test", "Developer");
+      if (lab.id === coupon)
+        await expect(page.getByText(/Original ₹0, reference ₹50. Regression caught/)).toBeVisible();
+      if (lab.id === "remove-cart")
+        await expect(page.getByText(/Original 1, reference 0. Regression caught/)).toBeVisible();
       await page.getByRole("link", { name: /Continue to Developer/ }).click();
       await button(page, "Plain text").click();
       await page
@@ -151,7 +162,7 @@ test("Clear keeps the pending request deliverable and the empty result testable"
   await expect(button(page, "Deliver ca #1")).toHaveCount(0);
   await button(page, "Use replay").click();
   await button(page, "Check test").click();
-  await expect(page.getByText(/Regression caught/)).toBeVisible();
+  await expect(page.getByText(/reference No results. Regression caught/)).toBeVisible();
 
   await page.goto("/#/lab/vanishing-cart/tester");
   const quantity = page.getByLabel("Expected value");
@@ -254,4 +265,53 @@ test("tester explains the 20-step limit and recovers when steps are removed or c
   await expect(button(page, "Remove step 1")).toHaveCount(0);
   await expect(button(page, "Clear steps")).toHaveCount(0);
   await expect(add).toBeVisible();
+});
+
+for (const count of [2, 20]) {
+  test(`clearing ${count} steps returns keyboard focus to the picker`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto("/#/lab/vanishing-cart/tester");
+    for (let i = 0; i < count; i++) await button(page, "Add step").click();
+
+    await button(page, "Clear steps").press("Enter");
+    await expect(page.getByLabel("Next step")).toBeFocused();
+    await expect(page.getByRole("button", { name: /^Remove step / })).toHaveCount(0);
+    await expect(button(page, "Clear steps")).toHaveCount(0);
+  });
+}
+
+test("copies a receipt replay from Detective into a fresh Tester form", async ({
+  page,
+}) => {
+  const expectedLabels = ["1. ₹500", "2. SAVE10", "3. Apply"];
+
+  await page.goto("/#/lab/" + coupon + "/detective");
+  for (const name of ["₹500", "SAVE10", "Apply"])
+    await button(page, name).click();
+  await expect(
+    page.getByRole("heading", { name: "Evidence · 3 events" }),
+  ).toBeVisible();
+  await expect(page.locator("#Evidence ol li b")).toHaveText(expectedLabels);
+
+  await page.goto("/#/lab/" + coupon + "/tester");
+  await expect(
+    page.getByRole("heading", { name: "Evidence · 0 events" }),
+  ).toBeVisible();
+  await expect(page.locator("#Task ol li")).toHaveCount(0);
+  await button(page, "Use replay").click();
+  await expect(page.locator("#Task ol li span")).toHaveText(expectedLabels);
+
+  await page.getByLabel("Expected value").fill("50");
+  await passRole(page, "Check test", "Detective");
+  await expect(
+    page.getByText(/Original ₹0, reference ₹50. Regression caught/),
+  ).toBeVisible();
+
+  await page.goto("/#/lab/" + coupon + "/detective");
+  await expect(
+    page.getByRole("heading", { name: "Evidence · 3 events" }),
+  ).toBeVisible();
+  await expect(page.locator("#Evidence ol li b")).toHaveText(expectedLabels);
 });

@@ -1,4 +1,12 @@
-import { lazy, Suspense, useEffect, useState, useLayoutEffect } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,11 +16,20 @@ import {
   ListOrdered,
 } from "lucide-react";
 import type { Lab } from "../content";
-import { useSession, fitsSource, type Role, type Progress } from "../session";
+import {
+  useSession,
+  fitsSource,
+  prefersPlainText,
+  savePlainText,
+  roles,
+  type Role,
+  type Progress,
+} from "../session";
 import {
   diagnose,
   replay,
   checkTest,
+  hasInvalidExpected,
   suite,
   review,
   formatAtPath,
@@ -22,6 +39,7 @@ import type { Action, State } from "../runner/engine";
 import { Tabs, Count, Diff, next, title, link } from "./App";
 import { Simulation, Evidence, actionLabel } from "./Simulation";
 import { Steps } from "./Steps";
+import type { DraftSelection } from "./Editor";
 import s from "./App.module.css";
 const Editor = lazy(() => import("./Editor"));
 const headings = {
@@ -65,12 +83,65 @@ export function Workbench({
   } = useSession(lab, role);
   const [rows, setRows] = useState<State[]>([]),
     [results, setResults] = useState<CaseResult[]>([]);
-  const [draft, setDraft] = useState(false),
-    [plain, setPlain] = useState(false),
+  const [plain, setPlain] = useState(prefersPlainText),
     [show, setShow] = useState(false);
   const [outcome, setOutcome] = useState<Verdict>(),
     [fixture, setFixture] = useState("");
   const [retry, setRetry] = useState<() => void>();
+  const [expectedInvalid, setExpectedInvalid] = useState(false),
+    [expectedFocusTick, setExpectedFocusTick] = useState(0);
+  const expectedInputRef = useRef<HTMLInputElement>(null);
+  const expectedErrorId = useId();
+  const [storageNotice, setStorageNotice] = useState<string>();
+  const announcedSessionOnly = useRef(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const focusOriginRef = useRef<Element | null>(null);
+  const pendingSelectionRef = useRef<DraftSelection | null>(null);
+  const captureSelectionRef = useRef<(() => DraftSelection | null) | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    if (!plain || !pendingSelectionRef.current || !textareaRef.current) return;
+    const el = textareaRef.current;
+    const { anchor, head } = pendingSelectionRef.current;
+    pendingSelectionRef.current = null;
+    focusOriginRef.current = null;
+    el.focus();
+    el.setSelectionRange(
+      Math.min(anchor, head),
+      Math.max(anchor, head),
+      anchor > head ? "backward" : "forward",
+    );
+  }, [plain]);
+  function toggleEditorMode() {
+    focusOriginRef.current = document.activeElement;
+    if (plain) {
+      const el = textareaRef.current;
+      pendingSelectionRef.current = el
+        ? el.selectionDirection === "backward"
+          ? { anchor: el.selectionEnd, head: el.selectionStart }
+          : { anchor: el.selectionStart, head: el.selectionEnd }
+        : null;
+    } else {
+      if (captureSelectionRef.current) {
+        pendingSelectionRef.current = captureSelectionRef.current();
+        captureSelectionRef.current = null;
+      }
+    }
+    setPlain(!plain);
+    savePlainText(!plain);
+  }
+  useEffect(() => {
+    if (status === "session-only") {
+      if (!announcedSessionOnly.current) {
+        announcedSessionOnly.current = true;
+        setStorageNotice("Session only · Storage unavailable");
+      }
+    } else if (status === "saved") {
+      announcedSessionOnly.current = false;
+      setStorageNotice(undefined);
+    }
+  }, [status]);
   const trace = p.traces[role],
     hints = p.hints[role],
     remaining = next(p);
@@ -79,12 +150,14 @@ export function Workbench({
   const example = lab.fixtures.find((f) => f.id === lab.example)!.actions;
   const isReview = role === "reviewer",
     isDev = role === "developer",
-    isTest = role === "tester";
+    isTest = role === "tester",
+    draft = isDev && !!p.draftPreview;
   const variant = isReview ? patch.title : draft ? "Draft" : "Original";
   const source = isReview ? patch.source : draft ? p.source : lab.original;
   function clear() {
     setOutcome(undefined);
     setRetry(undefined);
+    setExpectedInvalid(false);
   }
   function edit(change: Partial<Progress>) {
     clear();
@@ -112,7 +185,7 @@ export function Workbench({
     const current = isReview
       ? candidate.source
       : useDraft
-        ? p.source
+        ? snapshot().progress.source
         : lab.original;
     return execute(async () => {
       const snapshots = await operate(
@@ -121,15 +194,13 @@ export function Workbench({
           ? undefined
           : () => ({
               traces: { ...p.traces, [role]: actions },
+              ...(isDev ? { draftPreview: useDraft || undefined } : {}),
               ...(role === "detective" && p.event > actions.length
                 ? { event: 0 }
                 : {}),
             }),
       );
-      if (snapshots) {
-        setRows(snapshots);
-        setDraft(useDraft);
-      }
+      if (snapshots) setRows(snapshots);
     });
   }
   // Library and debrief read storage during render, before session cleanup.
@@ -142,23 +213,26 @@ export function Workbench({
   }, [snapshot, update]);
   useEffect(() => {
     // Reconstructing a saved preview must not send a second cross-tab edit.
-    if (trace.length) void play(trace, false, patch, true);
+    // Read the snapshot because a pending conflict replaces the first render.
+    const { traces, draftPreview, candidate } = snapshot().progress;
+    const saved = lab.candidates.find((c) => c.id === candidate)!;
+    if (traces[role].length)
+      void play(traces[role], isDev && !!draftPreview, saved, true);
   }, []);
+  useEffect(() => {
+    if (expectedInvalid) expectedInputRef.current?.focus();
+  }, [expectedInvalid, expectedFocusTick]);
   function changeSource(value: string) {
     if (!fitsSource(value))
       return report("Draft exceeds the 16 KiB limit. Shorten your change.");
     if (p.source === value) return;
     edit({ source: value });
-    if (draft) {
-      setDraft(false);
-      setRows([]);
-    }
+    if (draft) setRows([]);
   }
   function resetView() {
     setRows([]);
     setResults([]);
     setShow(false);
-    setDraft(false);
     clear();
   }
   function openDebriefIfReady() {
@@ -167,8 +241,18 @@ export function Workbench({
       location.hash = link(lab, "debrief");
   }
   function finish(v: Verdict, completed = v.passed) {
-    setOutcome(v);
-    if (completed && !p.earned[role]) openDebriefIfReady();
+    if (!completed || p.earned[role]) return setOutcome(v);
+    // This check changed progress, so p is already out of date here.
+    const { progress, status } = snapshot(),
+      upcoming = next(progress);
+    let { message } = v;
+    if (upcoming || status === "conflict")
+      message += ` Roles complete: ${roles.filter((r) => progress.earned[r]).length} of 4.`;
+    // A conflict hides the Continue link until the learner resolves it.
+    if (upcoming && status !== "conflict")
+      message += ` Continue to ${title(upcoming)}.`;
+    setOutcome({ ...v, message });
+    openDebriefIfReady();
   }
   function resolveConflict(choice: "reload" | "keep") {
     if (choice === "reload") resetView();
@@ -212,7 +296,15 @@ export function Workbench({
               : { earned: { ...p.earned, detective: true } }
             : {},
       );
-      if (verdict) finish(verdict);
+      if (verdict) {
+        if (isTest && !verdict.passed && hasInvalidExpected(lab, p.test)) {
+          setExpectedInvalid(true);
+          setExpectedFocusTick((n) => n + 1);
+        } else {
+          setExpectedInvalid(false);
+        }
+        finish(verdict);
+      }
     });
   }
   function runSuite() {
@@ -240,12 +332,16 @@ export function Workbench({
       if (!cases) return;
       setResults(cases);
       if (isDev) {
+        const passedCount = cases.filter((r) => r.passed).length;
+        const totalCount = cases.length;
         const passed = cases.every((r) => r.passed);
+        const summary = `${passedCount} of ${totalCount} checks passed.`;
+
         finish({
           passed,
           message: passed
-            ? "Every check passed."
-            : "Some checks failed. Inspect the first mismatch below.",
+            ? `Every check passed. ${summary}`
+            : `Some checks failed. ${summary} Inspect the first mismatch below.`,
         });
       }
     });
@@ -389,6 +485,9 @@ export function Workbench({
                   edit={(test) => edit({ test })}
                   copy={trace.length ? trace : p.traces.detective}
                   example={example}
+                  expectedInputRef={expectedInputRef}
+                  expectedInvalid={expectedInvalid}
+                  expectedErrorId={expectedErrorId}
                 />
               )}
               {isReview && (
@@ -508,15 +607,26 @@ export function Workbench({
                   <ArrowRight />
                 </button>
                 {isDev && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void play(trace.length ? trace : example, true)
-                    }
-                  >
-                    Try draft
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void play(trace.length ? trace : example, true)
+                      }
+                    >
+                      Try draft
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void play(trace.length ? trace : example, false)
+                      }
+                    >
+                      Try original
+                    </button>
+                  </>
                 )}
                 {hints < 3 && (
                   <button
@@ -532,14 +642,18 @@ export function Workbench({
               </div>
             </form>
 
-            <div role="status">
+            <div role="status" aria-atomic="false">
               {busy
                 ? "Running JavaScript in isolation…"
                 : outcome && (
-                    <p className={outcome.passed ? s.pass : s.error}>
+                    <p
+                      id={expectedInvalid ? expectedErrorId : undefined}
+                      className={outcome.passed ? s.pass : s.error}
+                    >
                       {outcome.message}
                     </p>
                   )}
+              {storageNotice && <p>{storageNotice}</p>}
             </div>
             {busy && (
               <button
@@ -574,13 +688,14 @@ export function Workbench({
                 />
                 <div className={s.bar}>
                   <small>Escape then Tab to leave the editor.</small>
-                  <button onClick={() => setPlain(!plain)}>
+                  <button onClick={toggleEditorMode}>
                     {plain ? "Code editor" : "Plain text"}
                   </button>
                 </div>
                 <div className={s.editor}>
                   {plain ? (
                     <textarea
+                      ref={textareaRef}
                       spellCheck={false}
                       aria-label="JavaScript draft"
                       rows={14}
@@ -595,6 +710,9 @@ export function Workbench({
                         onLimit={() =>
                           report("Draft exceeds the 16 KiB limit.")
                         }
+                        selectionRef={pendingSelectionRef}
+                        captureSelectionRef={captureSelectionRef}
+                        focusOriginRef={focusOriginRef}
                       />
                     </Suspense>
                   )}
