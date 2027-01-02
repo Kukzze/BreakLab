@@ -228,6 +228,7 @@ async function completeOtherLabs(page: Page) {
     ["premature-search-result", "results", ""],
     ["receipt-reset-basket", "discount", "5010"],
     ["search-count-duplicate", "results.length", "1"],
+    ["search-query-reset", "query", "pine"],
     ["cart-spill", "cart.pencil", "19"],
     ["mixed-cart-clear", "cart.pencil", "0"],
   ];
