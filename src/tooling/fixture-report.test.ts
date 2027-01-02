@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import { catalog } from "../content";
 import { audit } from "../grading";
 import { markdownTable, report, type FixtureReportJson } from "./fixture-report";
-import { chmodSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1048,4 +1048,34 @@ test("text report escapes line breaks in fixture titles and JSON keeps the origi
   const markdown = await report(lab.id, [lab], { format: "markdown", titles: true });
   expect(markdown.status).toBe(0);
   expect(markdown.output).toContain("- " + id + ": Exactly 500&#10;");
+});
+
+test("--list prints every catalog ID once, sorted, one per line", () => {
+  const result = spawnSync(process.execPath, ["src/tooling/cli.ts", "--list"], { encoding: "utf8" });
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe(catalog.map((lab) => lab.id).sort().join("\n") + "\n");
+});
+
+test.each([[[]], [["--lsit"]], [["--list", "extra"]]])("the CLI prints usage for %j", (args) => {
+  const result = spawnSync(process.execPath, ["src/tooling/cli.ts", ...args], { encoding: "utf8" });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("Usage: npm run report");
+});
+
+test("the CLI marks a catalog that fails to load as invalid", () => {
+  const root = mkdtempSync(join(tmpdir(), "breaklab-broken-catalog-"));
+  try {
+    for (const path of ["src", "labs", "package.json", "tsconfig.json"])
+      cpSync(path, join(root, path), { recursive: true });
+    symlinkSync(join(process.cwd(), "node_modules"), join(root, "node_modules"), "junction");
+    writeFileSync(join(root, "labs", "coupon-boundary", "manifest.json"), "{");
+    const result = spawnSync(process.execPath, ["src/tooling/cli.ts", "--list"], { cwd: root, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toMatch(/^Invalid catalog: /);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
