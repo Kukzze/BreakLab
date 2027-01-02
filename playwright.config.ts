@@ -6,6 +6,7 @@ const DEV_SPECS = [
   "**/worker.spec.ts",
   "**/catalog.dev.spec.ts",
   "**/credits.dev.spec.ts",
+  "**/directory-search.dev.spec.ts",
   "**/subtotals.dev.spec.ts",
 ];
 

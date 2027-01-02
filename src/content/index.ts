@@ -1,7 +1,13 @@
 import { z } from "zod";
 import type { Action, State, Json } from "../runner/engine";
 
-const id = z.string().regex(/^[a-z][a-z0-9-]{0,49}$/);
+export const DEFAULT_COUPON_CODES = ["SAVE10", "INVALID"] as const;
+export const DEFAULT_SUBTOTALS = [49900, 50000, 50100] as const;
+// ₹1,00,000. A lesson needs far less, so a larger amount is most likely a typo.
+const MAX_SUBTOTAL = 10_000_000;
+const subtotal = z.int().positive().max(MAX_SUBTOTAL);
+const couponCode = z.string().regex(/^[A-Z0-9][A-Z0-9_-]{0,19}$/);
+export const id = z.string().regex(/^[a-z][a-z0-9-]{0,49}$/);
 const label = z.string().trim().min(1).max(120);
 const prose = z.string().trim().min(1).max(600);
 const source = z
@@ -25,8 +31,6 @@ const candidate = z.strictObject({
   reason: id,
   pitfall: prose,
 });
-// ₹1,00,000. A lesson needs far less, so a larger amount is most likely a typo.
-const MAX_SUBTOTAL = 10_000_000;
 const schema = z.strictObject({
   id,
   revision: z.int().positive(),
@@ -59,10 +63,23 @@ const schema = z.strictObject({
   reference: source,
   view: z.strictObject({
     kind: z.enum(["shop", "receipt", "search"]),
+    queries: z
+      .array(z.string().regex(/^[a-z]{1,20}$/))
+      .min(2)
+      .max(6)
+      .refine((q) => new Set(q).size === q.length, "Duplicate query")
+      .optional(),
+    codes: z
+      .array(couponCode)
+      .min(1)
+      .max(6)
+      .refine((c) => new Set(c).size === c.length, "Duplicate coupon code")
+      .optional(),
     subtotals: z
-      .array(z.int().positive().max(MAX_SUBTOTAL))
+      .array(subtotal)
       .min(2)
       .max(10)
+      .refine((s) => new Set(s).size === s.length, "Duplicate subtotal")
       .optional(),
     initial: record,
     fields: z
@@ -70,7 +87,14 @@ const schema = z.strictObject({
         z.strictObject({
           path: label,
           label,
-          format: z.enum(["quantity", "rupees", "first", "count"]),
+          format: z.enum([
+            "quantity",
+            "rupees",
+            "first",
+            "count",
+            "text",
+            "percent",
+          ]),
         }),
       )
       .min(1)
@@ -112,9 +136,34 @@ export type Lab = z.infer<typeof schema>;
 const count = z.int().min(0).max(20);
 const quantities = z.strictObject({ notebook: count, pencil: count });
 const requestId = count.min(1);
-const query = z.enum(["ca", "cat"]);
+const query = z.string().regex(/^[a-z]{1,20}$/);
+function checkQuery(lab: Lab, value: unknown) {
+  const allowed = lab.view.queries ?? ["ca", "cat"];
+  if (!allowed.includes(value as string))
+    throw new Error(`Unknown query "${String(value)}"`);
+}
+function checkCouponCode(lab: Lab, value: unknown) {
+  const allowed: readonly string[] = lab.view.codes ?? DEFAULT_COUPON_CODES;
+  if (!allowed.includes(value as string))
+    throw new Error(`Unknown coupon code "${String(value)}"`);
+}
+function allowedSubtotals(lab: Lab): readonly number[] {
+  return lab.view.subtotals ?? DEFAULT_SUBTOTALS;
+}
+function checkSubtotal(lab: Lab, value: unknown) {
+  const allowed = allowedSubtotals(lab);
+  check(
+    allowed.includes(value as number),
+    `Invalid option: expected one of ${allowed.join("|")}`,
+  );
+}
 const states = {
   shop: z.strictObject({ cart: quantities, saved: quantities }),
+  receipt: z.strictObject({
+    subtotal,
+    code: couponCode.or(z.literal("")),
+    discount: z.int().min(0).max(MAX_SUBTOTAL),
+  }),
   search: z.strictObject({
     query: query.or(z.literal("")),
     latest: requestId.nullable(),
@@ -134,42 +183,90 @@ const actions = {
     command("reload"),
     command("clear"),
   ]),
+  receipt: z.union([
+    command("subtotal").extend({ value: subtotal }),
+    command("code").extend({ value: couponCode }),
+    command("apply"),
+  ]),
   search: z.union([command("search").extend({ query }), command("clear")]),
 };
-// For receipt labs that do not list their own amounts.
-const DEFAULT_SUBTOTALS = [49900, 50000, 50100];
-function receiptShapes(subtotals: number[]) {
-  const subtotal = z.literal(subtotals);
-  const largest = Math.max(...subtotals);
-  return {
-    state: z.strictObject({
-      subtotal,
-      code: z.enum(["", "SAVE10", "INVALID"]),
-      discount: z.int().min(0).max(largest),
-    }),
-    action: z.union([
-      command("subtotal").extend({ value: subtotal }),
-      command("code").extend({ value: z.enum(["SAVE10", "INVALID"]) }),
-      command("apply"),
-    ]),
-  };
-}
-// States are checked on every render, and building the shapes takes much longer
-// than using them. So each list of amounts builds its own only once.
-const receipts = new WeakMap<number[], ReturnType<typeof receiptShapes>>();
-function shapes({ view: { kind, subtotals = DEFAULT_SUBTOTALS } }: Lab) {
-  if (kind !== "receipt") return { state: states[kind], action: actions[kind] };
-  if (!receipts.has(subtotals))
-    receipts.set(subtotals, receiptShapes(subtotals));
-  return receipts.get(subtotals)!;
-}
 const formats: Record<string, Record<string, string>> = {
-  shop: { "cart.notebook": "quantity", "cart.pencil": "quantity" },
-  receipt: { discount: "rupees" },
-  search: { results: "first", "results.length": "count" },
+  shop: {
+    "cart.notebook": "quantity",
+    "cart.pencil": "quantity",
+    "cart.count": "count",
+    "saved.count": "count",
+  },
+  receipt: {
+    discount: "rupees",
+    total: "rupees",
+    code: "text",
+    discountPercent: "percent",
+  },
+  search: {
+    query: "text",
+    results: "first",
+    "results.length": "count",
+    "pending.length": "count",
+  },
+};
+export function receiptTotal(state: State): number {
+  return Number(state.subtotal) - Number(state.discount);
+}
+export function receiptDiscountPercent(state: State): number {
+  const subtotal = Number(state.subtotal);
+  const discount = Number(state.discount);
+  if (
+    !Number.isFinite(subtotal) ||
+    !Number.isFinite(discount) ||
+    subtotal <= 0 ||
+    discount <= 0
+  )
+    return 0;
+  // Compute basis points (hundredths of a percent) in one division.
+  // states.receipt bounds discount <= MAX_SUBTOTAL, so discount * 10000 <= 100_000_000_000 (safe integer).
+  return Math.round((discount * 10000) / subtotal) / 100;
+}
+export function cartCount(state: State): number {
+  const { notebook, pencil } = state.cart as z.infer<typeof quantities>;
+  return notebook + pencil;
+}
+function savedCartCount(state: State): number {
+  const { notebook, pencil } = state.saved as z.infer<typeof quantities>;
+  return notebook + pencil;
+}
+// Fields that a state does not store. They can be observed, but not declared as
+// the path of a fixture outcome.
+const computed: Partial<
+  Record<Lab["view"]["kind"], Record<string, (state: State) => number>>
+> = {
+  shop: { "cart.count": cartCount, "saved.count": savedCartCount },
+  receipt: { total: receiptTotal, discountPercent: receiptDiscountPercent },
 };
 export function validateState(lab: Lab, state: State) {
-  shapes(lab).state.parse(state);
+  states[lab.view.kind].parse(state);
+  if (lab.view.kind === "receipt") {
+    const { subtotal, code, discount } = state as z.infer<
+      typeof states.receipt
+    >;
+    within(["subtotal"], () => checkSubtotal(lab, subtotal));
+    const largest = Math.max(...allowedSubtotals(lab));
+    within(["discount"], () =>
+      check(
+        discount <= largest,
+        `Too big: expected number to be <=${largest}`,
+      ),
+    );
+    if (code) checkCouponCode(lab, code);
+  }
+  if (lab.view.kind === "search") {
+    const { query, pending } = state as {
+      query: string;
+      pending: { query: string }[];
+    };
+    if (query) checkQuery(lab, query);
+    pending.forEach((request) => checkQuery(lab, request.query));
+  }
 }
 export function observe(
   lab: Lab,
@@ -178,12 +275,14 @@ export function observe(
   validateState(lab, state);
   return Object.fromEntries(
     lab.view.fields.map(({ path, format }) => {
-      const value = path
-        .split(".")
-        .reduce<Json>((v, k) => (v as State)[k], state);
+      const value =
+        computed[lab.view.kind]?.[path]?.(state) ??
+        path.split(".").reduce<Json>((v, k) => (v as State)[k], state);
       return [
         path,
-        format === "first"
+        format === "text"
+          ? String(value)
+          : format === "first"
           ? ((value as string[])[0] ?? "")
           : format === "rupees"
             ? Number(value) / 100
@@ -191,12 +290,6 @@ export function observe(
       ];
     }),
   );
-}
-// Rupees with paise need both decimals: 50.10, not 50.1.
-export function formatObserved(value: string | number) {
-  return typeof value === "string" || Number.isInteger(value)
-    ? JSON.stringify(value)
-    : value.toFixed(2);
 }
 export function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -241,6 +334,13 @@ export function controls(lab: Lab, trace: Action[]) {
 function check(valid: unknown, message: string): asserts valid {
   if (!valid) throw new Error(message);
 }
+export function actionLabel(lab: Lab, actions: Action[], i: number) {
+  return (
+    controls(lab, actions.slice(0, i)).find((c) => same(c.action, actions[i]))
+      ?.label ?? "Invalid step"
+  );
+}
+
 export function validateActions(lab: Lab, trace: Action[]) {
   check(Array.isArray(trace) && trace.length <= MAX_ACTIONS, "Invalid trace length");
   for (let i = 0; i < trace.length; i++) {
@@ -284,18 +384,24 @@ export function validateLab(input: unknown): Lab {
   );
   unique(view.fields.map((f) => f.path));
   unique(target.fields);
-  within(["view", "subtotals"], () =>
-    check(
-      !view.subtotals || view.kind === "receipt",
-      "Only receipt labs have subtotals",
-    ),
+  check(view.kind === "search" || !view.queries, "Only search labs take queries");
+  check(
+    view.kind === "receipt" || !view.codes,
+    "Only receipt labs take coupon codes",
   );
-  view.subtotals?.forEach((amount, i, amounts) =>
-    within(["view", "subtotals", i], () =>
-      check(amounts.indexOf(amount) === i, `Duplicate amount ${amount}`),
-    ),
+  check(
+    view.kind === "receipt" || !view.subtotals,
+    "Only receipt labs take subtotals",
   );
   within(["view", "initial"], () => validateState(lab, view.initial));
+  if (view.kind === "search")
+    within(["view", "initial", "pending"], () =>
+      check(
+        Array.isArray(view.initial.pending) &&
+          view.initial.pending.length === 0,
+        "Initial pending requests cannot be delivered before the first search action",
+      ),
+    );
   view.controls.forEach((c, i) => {
     const previous = view.controls.slice(0, i);
     within(["view", "controls", i, "label"], () =>
@@ -305,7 +411,13 @@ export function validateLab(input: unknown): Lab {
       ),
     );
     within(["view", "controls", i, "action"], () => {
-      shapes(lab).action.parse(c.action);
+      actions[view.kind].parse(c.action);
+      if (view.kind === "receipt" && c.action.type === "code")
+        checkCouponCode(lab, c.action.value);
+      if (view.kind === "receipt" && c.action.type === "subtotal")
+        within(["value"], () => checkSubtotal(lab, c.action.value));
+      if (view.kind === "search" && c.action.type === "search")
+        checkQuery(lab, c.action.query);
       const match = previous.find((other) => same(other.action, c.action));
       if (match)
         throw new Error(`Duplicate control action matching "${match.label}"`);
@@ -392,14 +504,18 @@ export function validateLab(input: unknown): Lab {
   fixtures.forEach((f, i) => {
     for (let j = 0; j < i; j++) {
       const other = fixtures[j];
-      if (!same(other.actions, f.actions)) continue;
-      const conflict = f.expected.findIndex(
-        (state, k) => !same(state, other.expected[k]),
-      );
+      let conflict = -1;
+      for (let k = 0; k < Math.min(f.actions.length, other.actions.length); k++) {
+        if (!same(f.actions[k], other.actions[k])) break;
+        if (!same(f.expected[k], other.expected[k])) {
+          conflict = k;
+          break;
+        }
+      }
       if (conflict !== -1) {
         within(["fixtures", i, "expected", conflict], () => {
           throw new Error(
-            `Contradicts fixture "${other.id}" on identical actions at event ${conflict + 1} (fixture "${f.id}")`,
+            `Contradicts fixture "${other.id}" on shared actions at event ${conflict + 1} (fixture "${f.id}")`,
           );
         });
       }

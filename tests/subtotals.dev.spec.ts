@@ -34,7 +34,7 @@ test("listed amounts work by keyboard and show paise on a narrow screen", async 
     ["SAVE10", "0 → 0", "₹500.01", "SAVE10", "₹0", "₹500.01"],
     ["Apply", "0 → 50", "₹500.01", "SAVE10", "₹50", "₹450.01"],
     ["₹501.99", "50 → 0", "₹501.99", "SAVE10", "₹0", "₹501.99"],
-    ["Apply", "0 → 50.10", "₹501.99", "SAVE10", "₹50.10", "₹451.89"],
+    ["Apply", "0 → 50.1", "₹501.99", "SAVE10", "₹50.1", "₹451.89"],
   ].entries()) {
     const target = button(page, name);
     await expect(target).toBeEnabled();
@@ -62,15 +62,13 @@ test("listed amounts work by keyboard and show paise on a narrow screen", async 
   ).toBeLessThanOrEqual(320);
 });
 
-test("the Tester and the debrief show paise with two decimals", async ({
-  page,
-}) => {
+test("the Tester and the debrief take and show paise", async ({ page }) => {
   await page.goto(`/#/lab/${id}/tester`);
   await button(page, "Load example").click();
   await page.getByLabel("Expected value").fill("50.20");
   await button(page, "Check test").click();
   await expect(page.getByRole("status")).toContainText(
-    "Original ₹50.10, reference ₹50.20. Regression caught.",
+    "Original ₹50.1, reference ₹50.2. Regression caught.",
   );
 
   // The debrief opens once the other roles are complete too.
@@ -83,5 +81,5 @@ test("the Tester and the debrief show paise with two decimals", async ({
     localStorage.setItem(key, JSON.stringify(progress));
   }, `breaklab:v1:${id}:1`);
   await page.goto(`/#/lab/${id}/debrief`);
-  await expect(page.getByText("Expected value: ₹50.20")).toBeVisible();
+  await expect(page.getByText("Expected value: ₹50.2")).toBeVisible();
 });

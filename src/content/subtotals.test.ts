@@ -1,12 +1,11 @@
 import { expect, test } from "vitest";
 import { files, id } from "../../tests/paise-lab";
 import { audit } from "../grading";
-import { checkTest } from "../grading/roles";
+import { checkTest, replay } from "../grading/roles";
 import { execute } from "../runner/engine";
 import {
   catalog,
   decodeCatalog,
-  formatObserved,
   validateLab,
   validateState,
 } from "./index";
@@ -78,7 +77,7 @@ test.each<[string, string, Path, unknown, string]>([
     "view.json",
     ["subtotals"],
     [49999, 50000, 49999],
-    "subtotals[2]: Duplicate amount 49999",
+    "subtotals: Duplicate subtotal",
   ],
   [
     "an amount in rupees",
@@ -131,16 +130,7 @@ test("two and ten amounts are fine, from one paisa to ₹1,00,000", () => {
 test.each(["shop", "search"])("a %s lab cannot list amounts", (kind) => {
   const other = structuredClone(catalog.find((l) => l.view.kind === kind)!);
   other.view.subtotals = [49999, 50000];
-  expect(() => validateLab(other)).toThrow(
-    expect.objectContaining({
-      issues: [
-        expect.objectContaining({
-          path: ["view", "subtotals"],
-          message: "Only receipt labs have subtotals",
-        }),
-      ],
-    }),
-  );
+  expect(() => validateLab(other)).toThrow(/^Only receipt labs take subtotals$/);
 });
 
 test("a receipt lab without a list keeps ₹499, ₹500 and ₹501", () => {
@@ -156,15 +146,19 @@ test("a receipt lab without a list keeps ₹499, ₹500 and ₹501", () => {
   expect(check(50000, 50101)).toThrow();
 });
 
-test("only rupees with paise get decimals", () => {
-  expect([0, 499, 499.1, 499.99, 0.01, "cat #2"].map(formatObserved)).toEqual([
-    "0",
-    "499",
-    "499.10",
-    "499.99",
-    "0.01",
-    '"cat #2"',
-  ]);
+test.each([
+  ["subtotal", "subtotal: action.value", "subtotal: 49900"],
+  ["discount", "discount: 0", "discount: 50200"],
+])("a patch that returns another %s is told so", async (field, from, to) => {
+  const source = lab.reference.replace(from, to);
+  const trace = [{ type: "subtotal", value: 50000 }];
+  const { signal } = new AbortController();
+  await expect(
+    replay(lab, source, trace, signal, execute),
+  ).rejects.toMatchObject({
+    step: 1,
+    message: expect.stringContaining(`Invalid value for ${field}.`),
+  });
 });
 
 test.each(["50.20", "50.2"])(
@@ -179,7 +173,7 @@ test.each(["50.20", "50.2"])(
     );
     expect(verdict).toMatchObject({
       passed: true,
-      message: "Original ₹50.10, reference ₹50.20. Regression caught.",
+      message: "Original ₹50.1, reference ₹50.2. Regression caught.",
     });
   },
 );

@@ -40,7 +40,8 @@ test("all four passes require evidence, persist and unlock debrief", async ({
   );
   await page.getByRole("link", { name: /Continue to Developer/ }).click();
   await button(page, "Run checks").click();
-  await expect(page.getByText(/Your regression test/)).toBeVisible();
+  await expect(page.locator("details summary").filter({ hasText: "Your regression test" }))
+    .toHaveText("Fail · Your regression test · Step 3 · Reload shop · cart.notebook (actual: 0, expected: 2)");
   const editor = page.locator(".cm-content");
   await editor.click();
   await page.keyboard.press("ControlOrMeta+a");
@@ -67,6 +68,25 @@ test("all four passes require evidence, persist and unlock debrief", async ({
   await expect(page.getByText(/4 of 4 roles/)).toBeVisible();
   await page.reload();
   await expect(page.getByText(/4 of 4 roles/)).toBeVisible();
+  await page.goto(cart + "reviewer");
+  for (const field of ["Verdict", "Reason"]) {
+    const select = page.getByRole("combobox", { name: field });
+    const previous = await select.inputValue();
+    await select.selectOption(field === "Verdict" ? "approve" : "");
+    await expect(page.getByText(/3 of 4 roles/)).toBeVisible();
+    await expect(page.getByText(/· Reviewed/)).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "View debrief" })).toHaveCount(
+      0,
+    );
+    await select.selectOption(previous);
+    await expect(page.getByText(/3 of 4 roles/)).toBeVisible();
+    await button(page, "Run evidence").click();
+    await waitForEvidence(page);
+    await button(page, "Submit review").click();
+    await expect(page.getByRole("heading", { name: /debrief/i })).toBeVisible();
+    await expect(page.getByText(/4 of 4 roles/)).toBeVisible();
+    await page.goto(cart + "reviewer");
+  }
   await page.goto(cart + "developer");
   await button(page, "Plain text").click();
   await page.getByLabel("JavaScript draft").fill("function");
@@ -80,15 +100,33 @@ test("recovery, hints, reveal and clearing lab data", async ({ page }) => {
   await page.getByRole("link", { name: "All labs" }).click();
   await page.goto(cart + "tester");
   await button(page, "Load example").click();
-  await button(page, "Hint 1 of 3").click();
+  const visibleHints = page.getByText(/^Hint \d+ · /);
+  await expect(visibleHints).toHaveCount(0);
+  const firstHint = button(page, "Reveal hint 1 of 3");
+  await expect(firstHint).toHaveText("Hint 1 of 3");
+  await firstHint.click();
   await expect(page.getByText(/Try adding two/)).toBeVisible();
+  await expect(visibleHints).toHaveCount(1);
+  await expect(button(page, "Reveal hint 2 of 3")).toHaveText("Hint 2 of 3");
+  await page.reload();
+  await expect(visibleHints).toHaveCount(1);
+  const secondHint = button(page, "Reveal hint 2 of 3");
+  await expect(secondHint).toHaveText("Hint 2 of 3");
+  await secondHint.click();
+  await expect(visibleHints).toHaveCount(2);
+  const thirdHint = button(page, "Reveal hint 3 of 3");
+  await expect(thirdHint).toHaveText("Hint 3 of 3");
+  await thirdHint.click();
+  await expect(visibleHints).toHaveCount(3);
+  await expect(page.getByRole("button", { name: /hint/i })).toHaveCount(0);
   page.on("dialog", (d) => d.accept());
   await button(page, "Reveal solution").click();
   await expect(
     page.getByText("Removed", { exact: true }).first(),
   ).toBeVisible();
   await button(page, "Clear lab data").click();
-  await expect(button(page, "Hint 1 of 3")).toBeVisible();
+  await expect(button(page, "Reveal hint 1 of 3")).toHaveText("Hint 1 of 3");
+  await expect(visibleHints).toHaveCount(0);
   await expect(page.getByText(/0 of 4 roles/)).toBeVisible();
 });
 test("developer works without prior roles and syncs across tabs", async ({
@@ -137,6 +175,41 @@ test("developer previews return after a refresh with their own source", async ({
   await expect(badge).toHaveText("Draft");
   await expect(quantity).toHaveText("2");
   await expect(page.getByText(/0 of 4 roles/)).toBeVisible();
+});
+
+test("visiting another role keeps checks running until another tab edits progress", async ({
+  page,
+  context,
+}) => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let intercepted = false;
+  await page.route("**/assets/worker-*.js", async (route) => {
+    intercepted = true;
+    await gate;
+    await route.continue();
+  });
+  await page.goto(cart + "developer");
+  const run = button(page, "Run checks");
+  const keep = button(page, "Keep this tab");
+  const other = await context.newPage();
+  try {
+    await run.press("Enter");
+    await expect.poll(() => intercepted).toBe(true);
+    await other.goto(cart + "tester");
+    await expect(other.getByLabel("Expected value")).toBeVisible();
+    await expect(button(page, "Stop")).toBeVisible();
+    await expect(keep).toHaveCount(0);
+    await expect(run).toBeFocused();
+  } finally {
+    release();
+  }
+  await expect(page.getByText(/Some checks failed/)).toBeVisible();
+  await expect(run).toBeFocused();
+  await other.getByLabel("Expected value").fill("2");
+  await expect(keep).toBeVisible();
 });
 
 test("editing a previewed draft never relabels its old results", async ({
@@ -205,7 +278,7 @@ test("a conflicted reviewer tab replays its trace on its own patch", async ({
   await button(page, "SAVE10").click();
   await expect(evidence).toContainText("1. SAVE10");
   await button(page, "Apply").click();
-  await expect(discount).toHaveText("₹49.90");
+  await expect(discount).toHaveText("₹49.9");
 
   const other = await context.newPage();
   await other.goto(reviewer);
@@ -219,7 +292,7 @@ test("a conflicted reviewer tab replays its trace on its own patch", async ({
   await roles.getByRole("link", { name: /Reviewer/ }).click();
   await expect(evidence).toContainText("2. Apply");
   await expect(app.getByText("Patch A · Shift the threshold")).toBeVisible();
-  await expect(discount).toHaveText("₹49.90");
+  await expect(discount).toHaveText("₹49.9");
 });
 
 test("an open Library refreshes when another tab saves progress", async ({
@@ -328,6 +401,7 @@ test("tester as last role invalidates earlier developer credit and keeps the lea
   await page.getByRole("link", { name: "Continue to Developer" }).click();
   const other = await page.context().newPage();
   await other.goto(cart + "detective");
+  await button(other, "Reveal hint 1 of 3").click();
   await expect(button(page, "Keep this tab")).toBeVisible();
   await button(page, "Run checks").click();
   await expect(page.getByRole("status")).toHaveText(
@@ -349,6 +423,40 @@ async function diagnoseCart(page: Page) {
   await button(page, "Check diagnosis").click();
 }
 
+for (const change of ["cause", "event", "trace", "restart"]) {
+  test(`editing Detective evidence (${change}) requires a new diagnosis`, async ({
+    page,
+  }) => {
+    await page.goto(cart + "detective");
+    await diagnoseCart(page);
+    const next = page.getByRole("link", { name: "Continue to Tester" });
+    await expect(next).toBeVisible();
+    await expect(page.getByText(/1 of 4 roles/)).toBeVisible();
+
+    const cause = page.getByLabel("Likely cause");
+    const event = page.getByLabel("First unexpected event");
+    if (change === "cause") await cause.selectOption("add");
+    if (change === "event") await event.selectOption("1");
+    if (change === "trace") await button(page, "Add notebook").click();
+    if (change === "restart") await button(page, "Restart simulation").click();
+
+    await expect(page.getByText(/0 of 4 roles/)).toBeVisible();
+    await expect(next).toBeHidden();
+    await page.reload();
+    await expect(page.getByText(/0 of 4 roles/)).toBeVisible();
+    if (change === "restart") {
+      await diagnoseCart(page);
+    } else {
+      await cause.selectOption("restore");
+      await event.selectOption("2");
+      await expect(next).toBeHidden();
+      await button(page, "Check diagnosis").click();
+    }
+    await expect(page.getByText(/1 of 4 roles/)).toBeVisible();
+    await expect(next).toBeVisible();
+  });
+}
+
 test("completion is announced once, not on rechecks or revisits", async ({
   page,
 }) => {
@@ -359,8 +467,8 @@ test("completion is announced once, not on rechecks or revisits", async ({
   await diagnoseCart(page);
   await expect(status).toHaveText(announced);
   await expect(status).toHaveCount(1);
-  await button(page, "Hint 1 of 3").click();
-  await expect(button(page, "Hint 2 of 3")).toBeVisible();
+  await button(page, "Reveal hint 1 of 3").click();
+  await expect(button(page, "Reveal hint 2 of 3")).toBeVisible();
   await expect(status).toHaveText(announced);
   await button(page, "Check diagnosis").click();
   await expect(status).toHaveText(verdict);
@@ -401,6 +509,7 @@ test("completion during a tab conflict announces no hidden destination", async (
   await page.goto(cart + "detective");
   const other = await page.context().newPage();
   await other.goto(cart + "detective");
+  await button(other, "Reveal hint 1 of 3").click();
   await expect(button(page, "Keep this tab")).toBeVisible();
   await diagnoseCart(page);
   await expect(page.getByRole("status")).toHaveText(
@@ -426,7 +535,7 @@ test("keyboard focus stays on Run during and after failed checks", async ({
       .filter({ hasText: /^Fail ·/ })
       .first(),
   ).toHaveText(
-    "Fail · Two notebooks · Step 3 · cart.notebook (actual: 0, expected: 2)",
+    "Fail · Two notebooks · Step 3 · Reload shop · cart.notebook (actual: 0, expected: 2)",
   );
 });
 
@@ -542,7 +651,7 @@ test("reviewer shows the first differing field on failed evidence", async ({
       .filter({ hasText: /^Fail ·/ })
       .first(),
   ).toHaveText(
-    "Fail · Two notebooks · Step 3 · cart.notebook (actual: 1, expected: 2)",
+    "Fail · Two notebooks · Step 3 · Reload shop · cart.notebook (actual: 1, expected: 2)",
   );
 });
 
@@ -555,7 +664,7 @@ test("reviewer filtered single-case run shows the exact differing field and valu
   await waitForEvidence(page);
   await expect(page.locator("details summary")).toHaveCount(1);
   await expect(page.locator("details summary").first()).toHaveText(
-    "Fail · Both products and repeated reload · Step 4 · cart.pencil (actual: 0, expected: 2)",
+    "Fail · Both products and repeated reload · Step 4 · Reload shop · cart.pencil (actual: 0, expected: 2)",
   );
 });
 
@@ -571,7 +680,7 @@ test("coupon lab developer shows the exact differing field and values", async ({
       .filter({ hasText: /^Fail ·/ })
       .first(),
   ).toHaveText(
-    "Fail · Exactly ₹500 · Step 3 · discount (actual: 0, expected: 5000)",
+    "Fail · Exactly ₹500 · Step 3 · Apply · discount (actual: 0, expected: 5000)",
   );
 });
 
@@ -587,7 +696,7 @@ test("search lab developer shows the exact differing field and values", async ({
       .filter({ hasText: /^Fail ·/ })
       .first(),
   ).toHaveText(
-    'Fail · Newest response first · Step 4 · results.0 (actual: "ca #1", expected: "cat #2")',
+    'Fail · Newest response first · Step 4 · Deliver ca #1 · results.0 (actual: "ca #1", expected: "cat #2")',
   );
 });
 
@@ -611,7 +720,7 @@ test("a hint does not cancel a running check and works when idle", async ({
   });
   await page.goto(cart + "developer");
   const run = button(page, "Run checks");
-  const hint = button(page, "Hint 1 of 3");
+  const hint = button(page, "Reveal hint 1 of 3");
   const status = page.getByRole("status").filter({
     hasText: /Running JavaScript|Some checks failed/,
   });
@@ -652,7 +761,7 @@ test("a hint does not cancel a running check and works when idle", async ({
   await expect(hint).toBeEnabled();
   await hint.focus();
   await page.keyboard.press("Enter");
-  await expect(button(page, "Hint 2 of 3")).toBeVisible();
+  await expect(button(page, "Reveal hint 2 of 3")).toHaveText("Hint 2 of 3");
   await expect(status).toContainText("Some checks failed.");
 });
 
@@ -670,10 +779,8 @@ test("invalid quantity expected value marks, describes, and focuses input", asyn
   );
   await expect(input).toBeFocused();
   await expect(input).toHaveAttribute("aria-invalid", "true");
-  const describedBy = await input.getAttribute("aria-describedby");
-  expect(describedBy).toBeTruthy();
-  await expect(page.locator(`[id="${describedBy}"]`)).toHaveText(
-    "Add steps and enter a valid expected value for this field.",
+  await expect(input).toHaveAccessibleDescription(
+    "Enter the number of items. Add steps and enter a valid expected value for this field.",
   );
 
   // Repeated invalid submission restores focus again.
@@ -685,7 +792,7 @@ test("invalid quantity expected value marks, describes, and focuses input", asyn
   // Changing expected value clears stale invalid state.
   await input.fill("2");
   await expect(input).not.toHaveAttribute("aria-invalid", "true");
-  await expect(input).not.toHaveAttribute("aria-describedby", /.+/);
+  await expect(input).toHaveAccessibleDescription("Enter the number of items.");
 });
 
 test("invalid rupee expected value marks, describes, and focuses input", async ({
@@ -702,10 +809,8 @@ test("invalid rupee expected value marks, describes, and focuses input", async (
   );
   await expect(input).toBeFocused();
   await expect(input).toHaveAttribute("aria-invalid", "true");
-  const describedBy = await input.getAttribute("aria-describedby");
-  expect(describedBy).toBeTruthy();
-  await expect(page.locator(`[id="${describedBy}"]`)).toHaveText(
-    "Add steps and enter a valid expected value for this field.",
+  await expect(input).toHaveAccessibleDescription(
+    "Enter an amount in rupees, without the ₹ sign. Add steps and enter a valid expected value for this field.",
   );
 });
 
@@ -725,7 +830,7 @@ test("changing field or succeeding clears invalid expected state", async ({
 
   await field.selectOption("cart.pencil");
   await expect(input).not.toHaveAttribute("aria-invalid", "true");
-  await expect(input).not.toHaveAttribute("aria-describedby", /.+/);
+  await expect(input).toHaveAccessibleDescription("Enter the number of items.");
 
   await field.selectOption("cart.notebook");
   await input.fill("2px");
@@ -736,7 +841,7 @@ test("changing field or succeeding clears invalid expected state", async ({
   await button(page, "Check test").click();
   await expect(status).toContainText("Regression caught.");
   await expect(input).not.toHaveAttribute("aria-invalid", "true");
-  await expect(input).not.toHaveAttribute("aria-describedby", /.+/);
+  await expect(input).toHaveAccessibleDescription("Enter the number of items.");
 });
 
 test("missing steps keep guidance in status without marking or focusing input", async ({
@@ -910,6 +1015,55 @@ test("developer reports passed and total checks including learner case", async (
   expect(accepted.passed).toBe(accepted.total);
 });
 
+test("Restart simulation is disabled until the first event and after undoing it", async ({
+  page,
+}) => {
+  await page.goto(cart + "detective");
+  const restart = button(page, "Restart simulation");
+  await expect(restart).toBeDisabled();
+  await expect(restart).toHaveAccessibleDescription("Evidence · 0 events");
+  await button(page, "Add notebook").click();
+  await expect(restart).toBeEnabled();
+  await expect(restart).toHaveAccessibleDescription("Evidence · 1 event");
+  await button(page, "Undo last event").click();
+  await expect(restart).toBeDisabled();
+  await expect(restart).toHaveAccessibleDescription("Evidence · 0 events");
+});
+
+test("Restart simulation describes the current trace and clears it by keyboard", async ({
+  page,
+}) => {
+  await page.goto(cart + "detective");
+  await diagnoseCart(page);
+  await expect(page.getByText(/1 of 4 roles/)).toBeVisible();
+  const restart = button(page, "Restart simulation");
+  await expect(restart).toHaveAccessibleDescription("Evidence · 2 events");
+  await button(page, "Undo last event").press("Tab");
+  await expect(restart).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(restart).toBeDisabled();
+  await expect(restart).toHaveAccessibleDescription("Evidence · 0 events");
+  await expect(page.getByText(/0 of 4 roles/)).toBeVisible();
+});
+
+test("Restart simulation keeps the Developer draft and earned credit", async ({
+  page,
+}) => {
+  await page.goto(cart + "developer");
+  await button(page, "Plain text").click();
+  const draft = page.getByLabel("JavaScript draft");
+  await draft.fill(reference);
+  await button(page, "Run checks").click();
+  await expect(page.getByText(/1 of 4 roles/)).toBeVisible();
+  await button(page, "Add notebook").click();
+  const restart = button(page, "Restart simulation");
+  await expect(restart).toHaveAccessibleDescription("Evidence · 1 event");
+  await restart.press("Space");
+  await expect(restart).toBeDisabled();
+  await expect(draft).toHaveValue(reference);
+  await expect(page.getByText(/1 of 4 roles/)).toBeVisible();
+});
+
 test("simulation enforces the 20-event cap and recovers on restart", async ({
   page,
 }) => {
@@ -969,6 +1123,94 @@ test("simulation enforces the 20-event cap and recovers on restart", async ({
   await expect(entries).toHaveCount(1);
   await expect(entries.first()).toContainText("1. Add notebook");
   await expect(quantity).toHaveText("1");
+});
+
+test("abandoned reveal dialog leaves the answer hidden and hiding preserves evidence", async ({
+  page,
+  browser,
+}) => {
+  await page.goto(cart + "detective");
+  const events = page.locator("ol li");
+  await button(page, "Add notebook").press("Enter");
+  await expect(events).toHaveCount(1);
+  await button(page, "Reload shop").press("Enter");
+  await expect(events).toHaveCount(2);
+  const traceBefore = await events.allTextContents();
+
+  const reveal = button(page, "Reveal solution");
+  const hide = button(page, "Hide solution");
+  const removed = page.getByText("Removed", { exact: true });
+  const credit = page.getByText(/0 of 4 roles/);
+
+  let dismissedMessage = "";
+  page.once("dialog", async (dialog) => {
+    dismissedMessage = dialog.message();
+    await dialog.dismiss();
+  });
+  await reveal.focus();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => dismissedMessage)
+    .toBe("Reveal the solution? This will not award credit.");
+  await expect(reveal).toBeVisible();
+  await expect(reveal).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("region", { name: "Solution" })).toHaveCount(0);
+  await expect(hide).toHaveCount(0);
+  await expect(removed).toHaveCount(0);
+  await expect(events).toHaveText(traceBefore);
+  await expect(events.first()).toBeVisible();
+  await expect(events.nth(1)).toBeVisible();
+  await expect(credit).toBeVisible();
+
+  const freshContext = await browser.newContext();
+  try {
+    const fresh = await freshContext.newPage();
+    await fresh.goto(cart + "detective");
+    const freshEvents = fresh.locator("ol li");
+    await button(fresh, "Add notebook").press("Enter");
+    await expect(freshEvents).toHaveCount(1);
+    await button(fresh, "Reload shop").press("Enter");
+    await expect(freshEvents).toHaveCount(2);
+    const freshTrace = await freshEvents.allTextContents();
+
+    let acceptedMessage = "";
+    fresh.once("dialog", async (dialog) => {
+      acceptedMessage = dialog.message();
+      await dialog.accept();
+    });
+    const freshReveal = button(fresh, "Reveal solution");
+    const freshHide = button(fresh, "Hide solution");
+    await freshReveal.focus();
+    await fresh.keyboard.press("Enter");
+    await expect
+      .poll(() => acceptedMessage)
+      .toBe("Reveal the solution? This will not award credit.");
+    await expect(freshHide).toBeVisible();
+    await expect(freshHide).toHaveAttribute("aria-expanded", "true");
+    const solution = fresh.getByRole("region", { name: "Solution" });
+    await expect(solution).toBeVisible();
+    await expect(freshHide).toHaveAttribute(
+      "aria-controls",
+      (await solution.getAttribute("id"))!,
+    );
+    await expect(
+      fresh.getByText("Removed", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(fresh.getByText(/0 of 4 roles/)).toBeVisible();
+
+    await freshHide.focus();
+    await fresh.keyboard.press("Enter");
+    await expect(freshReveal).toBeVisible();
+    await expect(freshReveal).toHaveAttribute("aria-expanded", "false");
+    await expect(solution).toHaveCount(0);
+    await expect(fresh.getByText("Removed", { exact: true })).toHaveCount(0);
+    await expect(freshEvents).toHaveText(freshTrace);
+    await expect(freshEvents.first()).toBeVisible();
+    await expect(freshEvents.nth(1)).toBeVisible();
+    await expect(fresh.getByText(/0 of 4 roles/)).toBeVisible();
+  } finally {
+    await freshContext.close();
+  }
 });
 
 test("Restore original keeps the draft when dismissed and persists when accepted", async ({
@@ -1089,6 +1331,60 @@ test("normal storage keeps a completed lab across reload (control)", async ({
   expect(errors).toEqual([]);
 });
 
+test("developer cannot continue saved steps after a draft edit until they are replayed", async ({
+  page,
+}) => {
+  const app = page.getByRole("region", { name: "Stationery shop" });
+  const badge = app.getByText(/^(Draft|Original)$/);
+  const quantity = app.getByText(/^Notebook quantity/).locator("b");
+  const evidenceItems = page
+    .getByRole("region", { name: /^Evidence/ })
+    .locator("ol > li");
+  const notice = app.getByText("Replay steps to restore the simulation for Original.");
+
+  await page.goto(cart + "developer");
+  await button(page, "Plain text").click();
+  const draft = page.getByLabel("JavaScript draft");
+  await draft.fill(reference);
+  await button(page, "Try draft").click();
+  await expect(quantity).toHaveText("2");
+  await expect(evidenceItems).toHaveCount(3);
+
+  await draft.fill(reference + "\n// changed");
+  await expect(notice).toBeVisible();
+  await expect(quantity).toHaveCount(0);
+  await expect(button(page, "Add notebook")).toHaveCount(0);
+  await expect(button(page, "Reload shop")).toHaveCount(0);
+
+  await button(page, "Replay steps").click();
+  await expect(quantity).toHaveText("0");
+  await expect(evidenceItems).toHaveCount(3);
+  await expect(button(page, "Add notebook")).toBeEnabled();
+  await button(page, "Try draft").click();
+  await expect(badge).toHaveText("Draft");
+  await expect(quantity).toHaveText("2");
+  await button(page, "Add notebook").click();
+  await expect(quantity).toHaveText("3");
+  await expect(evidenceItems).toHaveCount(4);
+
+  // A draft that cannot run keeps its message, and Original is still one click away.
+  await draft.fill("function step( {");
+  await expect(notice).toBeVisible();
+  await button(page, "Try draft").click();
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(notice).toBeVisible();
+  await expect(button(page, "Add notebook")).toHaveCount(0);
+  await button(page, "Try original").click();
+  await expect(badge).toHaveText("Original");
+  await expect(quantity).toHaveText("1");
+  await expect(evidenceItems).toHaveCount(4);
+
+  // Editing the draft leaves a preview of Original alone.
+  await draft.fill(reference);
+  await expect(quantity).toHaveText("1");
+  await expect(button(page, "Add notebook")).toBeEnabled();
+});
+
 test("developer can switch the same trace between Draft and Original without losing progress", async ({
   page,
 }) => {
@@ -1165,4 +1461,97 @@ test("developer can switch the same trace between Draft and Original without los
   await expect(quantity).toHaveText("2");
   await expect(draft).toHaveValue(expectedReference);
   await expect(page.getByText(/1 of 4 roles/)).toBeVisible();
+});
+
+for (const destination of ["Library", "browser Back"] as const) {
+  test(`a pending Developer draft survives navigation to ${destination}`, async ({
+    page,
+  }) => {
+    const otherSource = "function step(state) { return state; } // second lab";
+    const source = "function step(state) { return state; } // first lab";
+    const key = (id: string) => `breaklab:v1:${id}:`;
+    const saved = (id: string) =>
+      page.evaluate((prefix) => {
+        const k = Object.keys(localStorage).find((name) => name.startsWith(prefix));
+        return k ? JSON.parse(localStorage.getItem(k)!) : null;
+      }, key(id));
+
+    await page.goto("/#/lab/coupon-boundary/developer");
+    await button(page, "Plain text").click();
+    await page.getByLabel("JavaScript draft").fill(otherSource);
+    await expect.poll(async () => (await saved("coupon-boundary"))?.source).toBe(otherSource);
+    await page.getByRole("navigation", { name: "Main" })
+      .getByRole("link", { name: "Labs", exact: true }).click();
+    const otherBefore = await saved("coupon-boundary");
+    expect(otherBefore.source).toBe(otherSource);
+
+    // Hold only the draft debounce so navigation always happens while saving.
+    await page.evaluate(() => {
+      const timeout = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) =>
+        timeout(handler, delay === 300 ? 60000 : delay, ...args)) as typeof window.setTimeout;
+      location.hash = "/lab/vanishing-cart/developer";
+    });
+    await expect(page.getByLabel("JavaScript draft")).toBeVisible();
+    const editor = page.getByLabel("JavaScript draft");
+    const previous = (await saved("vanishing-cart")).source;
+    await editor.fill(source);
+    expect((await saved("vanishing-cart")).source).toBe(previous);
+
+    if (destination === "Library") {
+      await page.getByRole("navigation", { name: "Main" })
+        .getByRole("link", { name: "Labs", exact: true }).click();
+    } else {
+      await page.goBack();
+    }
+    await expect(page).toHaveURL(/#\/labs$/);
+    await expect.poll(async () => (await saved("vanishing-cart"))?.source).toBe(source);
+    await page.evaluate(() => { location.hash = "/lab/vanishing-cart/developer"; });
+    await expect(page.getByLabel("JavaScript draft")).toBeVisible();
+    await expect(page.getByLabel("JavaScript draft")).toHaveValue(source);
+    expect(await saved("coupon-boundary")).toEqual(otherBefore);
+    await page.evaluate(() => { location.hash = "/lab/coupon-boundary/developer"; });
+    await expect(page.getByLabel("JavaScript draft")).toBeVisible();
+    await expect(page.getByLabel("JavaScript draft")).toHaveValue(otherSource);
+  });
+}
+test("Developer says whether the exact draft has passed", async ({ page }) => {
+  const untouched = page.getByText(/^This is the original code\./);
+  const pending = page.getByText(/^This draft has no passing result\./);
+  const passed = page.getByText("This code has passed every check.");
+  await page.goto(cart + "developer");
+  await expect(untouched).toBeVisible();
+  // A failing run is no result to keep.
+  await button(page, "Run checks").click();
+  await waitForEvidence(page);
+  await expect(untouched).toBeVisible();
+
+  await button(page, "Plain text").click();
+  const editor = page.getByLabel("JavaScript draft");
+  await editor.fill(reference);
+  await expect(pending).toBeVisible();
+  await expect(untouched).toHaveCount(0);
+  await button(page, "Run checks").click();
+  await expect(passed).toBeVisible();
+  await expect(button(page, "Run checks")).toHaveAccessibleDescription(
+    "This code has passed every check.",
+  );
+
+  // The result belongs to this code, also after a reload, and not to the next edit.
+  await page.reload();
+  await expect(passed).toBeVisible();
+  await editor.fill(reference + "\n// one more line");
+  await expect(pending).toBeVisible();
+  await button(page, "Run checks").click();
+  await expect(passed).toBeVisible();
+
+  // Accepting another test takes it back.
+  await page.goto(cart + "tester");
+  await button(page, "Load example").click();
+  await page.getByLabel("Expected value").fill("2");
+  await button(page, "Check test").click();
+  await expect(page.getByText(/Regression caught/)).toBeVisible();
+  await page.goto(cart + "developer");
+  await expect(pending).toBeVisible();
+  await expect(passed).toHaveCount(0);
 });
