@@ -1135,6 +1135,11 @@ function Results({ cases, stale }: { cases: CaseResult[]; stale?: boolean }) {
       behavior: reduce ? "auto" : "smooth",
     });
   }
+  function jumpToTask() {
+    const task = document.getElementById("Task");
+    task?.focus({ preventScroll: true });
+    task?.scrollIntoView({ block: "start" });
+  }
   return (
     <>
       {stale && <p>Stale results · Run checks again.</p>}
@@ -1168,6 +1173,13 @@ function Results({ cases, stale }: { cases: CaseResult[]; stale?: boolean }) {
           />
         </details>
       ))}
+      {cases.length > 0 && (
+        <p>
+          <button type="button" onClick={jumpToTask}>
+            Return to task
+          </button>
+        </p>
+      )}
     </>
   );
 }
