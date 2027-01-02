@@ -942,6 +942,8 @@ The first part of the report lists changes that saved answers, traces, tests, dr
 
 Add `--sections` to also list every evidence section with its number of changes, so a reviewer can see which ones were compared and are unchanged.
 
+Add `--outcomes` to also list every declared outcome in `fixtures.json` that changed from pass to fail or the reverse, for the original and for each patch. This shows when a changed fixture no longer tells one of them from the reference.
+
 To check one saved Tester assertion against the newer lab, put it in a JSON file and pass it with `--assertion`:
 
 ```json
