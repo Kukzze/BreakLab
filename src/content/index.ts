@@ -77,7 +77,14 @@ const schema = z.strictObject({
         z.strictObject({
           path: label,
           label,
-          format: z.enum(["quantity", "rupees", "first", "count", "text"]),
+          format: z.enum([
+            "quantity",
+            "rupees",
+            "first",
+            "count",
+            "text",
+            "percent",
+          ]),
         }),
       )
       .min(1)
@@ -170,7 +177,12 @@ const formats: Record<string, Record<string, string>> = {
     "cart.count": "count",
     "saved.count": "count",
   },
-  receipt: { discount: "rupees", total: "rupees", code: "text" },
+  receipt: {
+    discount: "rupees",
+    total: "rupees",
+    code: "text",
+    discountPercent: "percent",
+  },
   search: {
     query: "text",
     results: "first",
@@ -180,6 +192,20 @@ const formats: Record<string, Record<string, string>> = {
 };
 export function receiptTotal(state: State): number {
   return Number(state.subtotal) - Number(state.discount);
+}
+export function receiptDiscountPercent(state: State): number {
+  const subtotal = Number(state.subtotal);
+  const discount = Number(state.discount);
+  if (
+    !Number.isFinite(subtotal) ||
+    !Number.isFinite(discount) ||
+    subtotal <= 0 ||
+    discount <= 0
+  )
+    return 0;
+  // Compute basis points (hundredths of a percent) in one division.
+  // states.receipt bounds discount <= 50100, so discount * 10000 <= 501_000_000 (safe integer).
+  return Math.round((discount * 10000) / subtotal) / 100;
 }
 export function cartCount(state: State): number {
   const { notebook, pencil } = state.cart as z.infer<typeof quantities>;
@@ -195,7 +221,7 @@ const computed: Partial<
   Record<Lab["view"]["kind"], Record<string, (state: State) => number>>
 > = {
   shop: { "cart.count": cartCount, "saved.count": savedCartCount },
-  receipt: { total: receiptTotal },
+  receipt: { total: receiptTotal, discountPercent: receiptDiscountPercent },
 };
 export function validateState(lab: Lab, state: State) {
   states[lab.view.kind].parse(state);
