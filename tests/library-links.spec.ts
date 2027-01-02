@@ -284,6 +284,13 @@ async function completeVisited(page: Page) {
       action: { type: "add", sku: "notebook" },
       value: "1",
     },
+
+    "search-empty-pending": {
+      field: "pending.length",
+      action: { type: "search", id: 1, query: "moss" },
+      value: "1",
+    },
+
   };
   await page.evaluate((saved) => {
     for (const key of Object.keys(localStorage)) {

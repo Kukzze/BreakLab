@@ -249,6 +249,7 @@ async function completeOtherLabs(page: Page) {
     ["mixed-cart-clear", "cart.pencil", "0"],
     ["reload-swap", "cart.notebook", "2"],
     ["zero-line-reload", "cart.notebook", "2"],
+    ["search-empty-pending", "pending.length", "0"],
   ];
   for (const [id, field, value] of cases) {
     const read = (name: string) => readFileSync(`labs/${id}/${name}`, "utf8");
